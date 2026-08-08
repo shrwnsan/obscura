@@ -1384,14 +1384,20 @@ mod tests {
 
 fn validate_fetch_url(url: &url::Url) -> Result<(), String> {
     let scheme = url.scheme();
-    if scheme != "http" && scheme != "https" && scheme != "file" {
+    // JS-initiated fetch()/XHR must not touch file:// URLs. The only sanctioned
+    // file:// entry point is navigation (Page.navigate / Target.createTarget),
+    // which is gated behind --allow-file-access. Previously file: was admitted
+    // here unconditionally — it was merely inert because reqwest rejects
+    // non-http(s) schemes downstream. Reject it explicitly so the policy does
+    // not depend on a backend implementation detail. (security review, MEDIUM)
+    if scheme != "http" && scheme != "https" {
         return Err(format!(
-            "Forbidden URL scheme '{}' - only http, https, and file are allowed",
+            "Forbidden URL scheme '{}' - only http and https are allowed",
             scheme
         ));
     }
 
-    if scheme == "file" || obscura_net::env_allows_private_network() {
+    if obscura_net::env_allows_private_network() {
         return Ok(());
     }
 

@@ -27,7 +27,11 @@ RUN for crate in obscura-dom obscura-net obscura-browser obscura-cdp obscura-js 
     echo "fn main() {}" > crates/obscura-cli/src/main.rs && \
     echo "fn main() {}" > crates/obscura-cli/src/worker.rs
 
-RUN cargo build --release --bin obscura --bin obscura-worker 2>/dev/null || true
+# Populate the dependency cache. The stub binaries are throwaway, so a failure
+# here is expected and non-fatal — but keep stderr visible (security review): a
+# silent build-script failure in this phase is exactly where a supply-chain
+# surprise would hide.
+RUN cargo build --release --bin obscura --bin obscura-worker || true
 
 ARG OBSCURA_VERSION
 
@@ -44,10 +48,23 @@ FROM gcr.io/distroless/cc-debian12
 COPY --from=builder /build/target/release/obscura /obscura
 COPY --from=builder /build/target/release/obscura-worker /obscura-worker
 
+# Drop root. cc-debian12 has no nonroot passwd entry, but a numeric uid works
+# without one. Pair with --user at runtime as defense in depth (security review,
+# CRITICAL: image previously ran as root).
+USER 65532:65532
+
 EXPOSE 9222
 
+# Distroless has no shell/curl, so the healthcheck reuses the app binary's
+# `health` subcommand (probes /json/version). HEALTHCHECK exec form runs
+# standalone (ENTRYPOINT is NOT prepended), so the absolute path is required.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["/obscura", "health"]
+
 # Bind to 0.0.0.0 so the port is reachable via `docker run -p 9222:9222`.
-# Native binary still defaults to 127.0.0.1 (loopback only) — this override
-# is just for the container.
+# Native binary still defaults to 127.0.0.1 (loopback only) — this override is
+# just for the container. Operators MUST still publish loopback-only (e.g.
+# 127.0.0.1:9222:9222) or keep the port internal to a trusted network: CDP has
+# no built-in auth (security review, CRITICAL).
 ENTRYPOINT ["/obscura"]
 CMD ["serve", "--port", "9222", "--host", "0.0.0.0"]

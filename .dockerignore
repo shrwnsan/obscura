@@ -1,0 +1,14 @@
+# Keep the build context lean — only Cargo.toml/Cargo.lock and crates/ are
+# COPYed by the Dockerfile. Excluding the rest avoids sending .git/docs/assets/
+# build.log to the daemon and leaking them into build cache (security review).
+.git
+.gitignore
+.gitattributes
+.gitbook.yaml
+.github
+target
+build.log
+docs
+assets
+skills
+*.md

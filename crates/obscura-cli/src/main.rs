@@ -190,6 +190,16 @@ enum Command {
         user_agent: Option<String>,
     },
 
+    /// Probe the local CDP `/json/version` endpoint; exit 0 on success, 1
+    /// otherwise. Intended as a Docker HEALTHCHECK for the distroless image
+    /// (no shell/curl): `HEALTHCHECK CMD ["obscura", "health"]`.
+    Health {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        #[arg(long, default_value_t = 9222)]
+        port: u16,
+    },
 }
 
 
@@ -362,7 +372,11 @@ async fn main() -> anyhow::Result<()> {
 
             if workers > 1 {
                 tracing::info!("{} worker processes", workers);
-                run_multi_worker_serve(port, host, workers, proxy, stealth, user_agent).await?;
+                run_multi_worker_serve(
+                    port, host, workers, proxy, stealth, user_agent,
+                    allow_file_access, storage_dir, max_connections,
+                )
+                .await?;
             } else {
                 obscura_cdp::start_with_serve_options_and_limit(
                     port, &host, proxy, stealth, user_agent, allow_file_access, storage_dir,
@@ -403,6 +417,30 @@ async fn main() -> anyhow::Result<()> {
                 obscura_mcp::run(mcp_proxy, user_agent, stealth).await?;
             }
         }
+        Some(Command::Health { host, port }) => {
+            // Lightweight liveness probe for Docker HEALTHCHECK on the distroless
+            // image (no shell/curl): GET the CDP discovery endpoint, exit 0 on
+            // 2xx, 1 otherwise. Bounded by a short timeout so a wedged listener
+            // fails fast instead of hanging the healthcheck.
+            let url = format!("http://{}:{}/json/version", host, port);
+            match timeout(Duration::from_secs(3), reqwest::get(url)).await {
+                // Success: fall through to main's trailing Ok(()) → exit 0.
+                // (All match arms are ()-typed; the other arms use `.await?`.)
+                Ok(Ok(r)) if r.status().is_success() => {}
+                Ok(Ok(r)) => {
+                    eprintln!("obscura health: unhealthy (HTTP {})", r.status());
+                    std::process::exit(1);
+                }
+                Ok(Err(e)) => {
+                    eprintln!("obscura health: {e}");
+                    std::process::exit(1);
+                }
+                Err(_) => {
+                    eprintln!("obscura health: timed out");
+                    std::process::exit(1);
+                }
+            }
+        }
         None => {
             print_banner(args.port);
             if let Some(ref proxy) = args.proxy {
@@ -422,6 +460,9 @@ async fn run_multi_worker_serve(
     proxy: Option<String>,
     stealth: bool,
     user_agent: Option<String>,
+    allow_file_access: bool,
+    storage_dir: Option<std::path::PathBuf>,
+    max_connections: usize,
 ) -> anyhow::Result<()> {
     use tokio::net::TcpListener;
     use tokio::io::AsyncWriteExt as _;
@@ -446,6 +487,16 @@ async fn run_multi_worker_serve(
         if stealth {
             cmd.arg("--stealth");
         }
+        // Forward the security/lifecycle flags the load balancer previously
+        // dropped (security review, LOW): without these, multi-worker mode
+        // silently lost --allow-file-access, --storage-dir, and --max-connections.
+        if allow_file_access {
+            cmd.arg("--allow-file-access");
+        }
+        if let Some(ref dir) = storage_dir {
+            cmd.arg("--storage-dir").arg(dir);
+        }
+        cmd.arg("--max-connections").arg(max_connections.to_string());
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::null());
 
